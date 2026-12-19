@@ -69,7 +69,8 @@ def build_query(params: dict[str, Any]) -> str:
             value = value.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S.%f") if value.tzinfo else value.isoformat()
         parts.append(f"{key}{op or '='}{quote(str(value), safe=':-.T')}")
     return "&".join(parts)
-    
+
+
 LOCAL_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
@@ -96,6 +97,8 @@ def _local_rows(endpoint: str, params: dict):
                 return None
         df = df[df[k] == v]
     return json.loads(df.to_json(orient="records"))
+
+
 class OpenF1:
     def __init__(self, cache_dir: Path | str | None = DEFAULT_CACHE, username: str | None = None,
                  password: str | None = None, per_second: int = 3, per_minute: int = 30,
@@ -121,16 +124,33 @@ class OpenF1:
     def authenticated(self) -> bool:
         return bool(self.username and self.password)
 
+    auth_error: str | None = None
+
     def _auth_headers(self) -> dict[str, str]:
+        """Bearer token if login works. If login fails (wrong password, account without a
+        subscription, network blip) fall back to anonymous access instead of crashing:
+        free historical data needs no login, and the reason is kept in `auth_error`."""
         if not self.authenticated:
             return {}
         if self._token is None or time.time() > self._token_expiry - 120:
-            r = self.session.post(TOKEN_URL, data={"username": self.username, "password": self.password},
-                                  headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=30)
-            r.raise_for_status()
-            body = r.json()
-            self._token = body["access_token"]
-            self._token_expiry = time.time() + float(body.get("expires_in", 3600))
+            if self.auth_error and time.time() < getattr(self, "_auth_retry_at", 0):
+                return {}
+            try:
+                r = self.session.post(TOKEN_URL, data={"username": self.username, "password": self.password},
+                                      headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=30)
+                r.raise_for_status()
+                body = r.json()
+                self._token = body["access_token"]
+                self._token_expiry = time.time() + float(body.get("expires_in", 3600))
+                self.auth_error = None
+            except Exception as e:                       # noqa: BLE001
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                self.auth_error = (f"OpenF1 login failed (HTTP {code}); check OPENF1_USERNAME / OPENF1_PASSWORD. "
+                                   "Continuing without login: free historical data still works."
+                                   if code else f"OpenF1 login failed ({type(e).__name__}); continuing without login.")
+                self._token = None
+                self._auth_retry_at = time.time() + 300      # don't hammer the login endpoint
+                return {}
         return {"Authorization": f"Bearer {self._token}"}
 
     # ---- cache ----
@@ -143,10 +163,10 @@ class OpenF1:
     # ---- requests ----
     def get(self, endpoint: str, cache: bool = True, **params: Any) -> list[dict]:
         """GET /v1/<endpoint>. Returns a list of records ([] when OpenF1 has no results)."""
-        query = build_query(params)
         local = _local_rows(endpoint, params)
         if local is not None:
             return local
+        query = build_query(params)
         path = self._cache_path(endpoint, query) if cache else None
         if path and path.exists():
             with gzip.open(path, "rt", encoding="utf-8") as f:
