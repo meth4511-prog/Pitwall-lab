@@ -247,7 +247,7 @@ with tabs[0]:
         for c, r in zip(cols, top.itertuples()):
             c.metric(f"P{int(r.position)}", r.name_acronym, r.team_name, delta_color="off")
         cols[3].metric("Laps", int(laps.lap_number.max()), f"track {TM.length/1000:.3f} km (measured line)", delta_color="off")
-        show = res[["position", "name_acronym", "full_name", "team_name", "number_of_laps", "gap_to_leader", "points", "dnf"]].copy()
+        show = res.reindex(columns = ["position", "name_acronym", "full_name", "team_name", "number_of_git git laps", "gap_to_leader", "points", "dnf"]).copy()
         show.columns = ["Pos", "Code", "Driver", "Team", "Laps", "Gap", "Points", "DNF"]
         show["Gap"] = show["Gap"].map(lambda g: "" if g is None or (isinstance(g, float) and np.isnan(g)) else (f"+{g:.3f}" if isinstance(g, (int, float)) and g else str(g)))
         with st.expander("Classification (official)", expanded=False):
