@@ -69,8 +69,33 @@ def build_query(params: dict[str, Any]) -> str:
             value = value.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%S.%f") if value.tzinfo else value.isoformat()
         parts.append(f"{key}{op or '='}{quote(str(value), safe=':-.T')}")
     return "&".join(parts)
+    
+LOCAL_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
+def _local_rows(endpoint: str, params: dict):
+    """Read precomputed data/<endpoint>/<session_key>.parquet, or None to use the API."""
+    try:
+        sk = int(params.get("session_key"))
+    except (TypeError, ValueError):
+        return None
+    f = LOCAL_DIR / endpoint / f"{sk}.parquet"
+    if not f.exists():
+        return None
+    import pandas as pd
+    df = pd.read_parquet(f)
+    for k, v in params.items():
+        if k == "session_key":
+            continue
+        if k not in df.columns or v is None or isinstance(v, (list, tuple, set)):
+            return None  # unusual filter, let the API handle it
+        if pd.api.types.is_numeric_dtype(df[k]) and isinstance(v, str):
+            try:
+                v = float(v)
+            except ValueError:
+                return None
+        df = df[df[k] == v]
+    return json.loads(df.to_json(orient="records"))
 class OpenF1:
     def __init__(self, cache_dir: Path | str | None = DEFAULT_CACHE, username: str | None = None,
                  password: str | None = None, per_second: int = 3, per_minute: int = 30,
@@ -119,6 +144,9 @@ class OpenF1:
     def get(self, endpoint: str, cache: bool = True, **params: Any) -> list[dict]:
         """GET /v1/<endpoint>. Returns a list of records ([] when OpenF1 has no results)."""
         query = build_query(params)
+        local = _local_rows(endpoint, params)
+        if local is not None:
+            return local
         path = self._cache_path(endpoint, query) if cache else None
         if path and path.exists():
             with gzip.open(path, "rt", encoding="utf-8") as f:
